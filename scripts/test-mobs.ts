@@ -377,3 +377,33 @@ if (fails) { console.error(fails, 'hiba'); process.exit(1); }
   for (let i = 0; i < 60; i++) mm3.update(1 / 60, { players: [pl3], day: false, onDie: () => {} });
   ok(w3.guard === null, 'a gazdától távoli szörnyre nem indul támadásra');
 }
+
+// ---- istálló ----
+{
+  const w = new World(1);
+  for (let cx = -3; cx <= 3; cx++) for (let cz = -3; cz <= 3; cz++) w.ensureChunk(cx, cz);
+  for (let x = -12; x <= 48; x++) for (let z = -12; z <= 12; z++) { w.setBlock(x, 200, z, B.STONE); for (let y = 201; y < 212; y++) w.setBlock(x, y, z, 0); }
+  const top = 201;
+  const mm = new MobManager(w);
+  const tame = (k: any, x: number) => { const m = mm.spawn(k, x, top, 0.5); m.tamed = true; m.persistent = true; m.owner = 0; return m; };
+  ok(mm.stow(0) === 'none', 'kísérő nélkül nincs mit eltenni');
+  const wolf = tame('wolf', 1.5); wolf.hp = 7; wolf.variant = 2;
+  ok(mm.stow(0) === 'ok' && !mm.mobs.includes(wolf) && mm.stable.length === 1 && !mm.petOf(0), 'az aktív kísérő az istállóba kerül, a világból eltűnik');
+  ok(mm.stable[0].k === 'wolf' && mm.stable[0].hp === 7 && mm.stable[0].v === 2 && mm.stable[0].t === 1, 'az istálló megőrzi a fajt, életerőt, változatot');
+  const cat = tame('cat', 3.5);
+  ok(mm.callPet(0, 0, 5.5, top, 0.5) === 'hasPet' && mm.stable.length === 1, 'aktív kísérővel nem hívható elő másik');
+  ok(mm.stow(0) === 'ok' && mm.stable.length === 2, 'a második kísérő is eltehető');
+  ok(mm.callPet(0, 0, 5.5, top, 0.5) === 'ok', 'az istállóból előhívható');
+  const back = mm.petOf(0)!;
+  ok(back.kind === 'wolf' && back.hp === 7 && back.variant === 2 && back.tamed && back.persistent && back.owner === 0 && mm.stable.length === 1 && Math.hypot(back.x - 5.5, back.z - 0.5) < 2, 'az előhívott kísérő a játékos mellett áll, a régi állapotában');
+  ok(mm.callPet(0, 5, 0, top, 0) === 'hasPet' || mm.callPet(0, 5, 0, top, 0) === 'none', 'hibás sorszám nem hív elő semmit');
+  // megtelt istálló
+  const m2 = new MobManager(w);
+  for (let i = 0; i < 6; i++) { const m = m2.spawn('cat', i + 0.5, top, 0.5); m.tamed = true; m.persistent = true; m.owner = 0; const r = m2.stow(0); if (i < 5) ok(r === 'ok', `eltevés ${i + 1}`); else ok(r === 'full' && m2.mobs.includes(m), 'tele istállóba nem tehető több (a kísérő marad)'); }
+  ok(m2.release(0) && m2.stable.length === 4 && !m2.release(9), 'az elengedés kiveszi az istállóból');
+  // mentés
+  const mm3 = new MobManager(w);
+  mm3.importPersistent([], [], [...mm.stable, { k: 'nincs_ilyen', x: 0, y: 0, z: 0, yaw: 0, hp: 1, v: 0 }]);
+  ok(mm3.stable.length === mm.stable.length && mm3.stable.every((e) => e.k === 'cat'), 'az istálló mentésből visszatöltődik (ismeretlen fajt kihagy)');
+  ok(mm3.callPet(0, 0, 2.5, top, 0.5) === 'ok' && mm3.petOf(0)?.kind === 'cat', 'betöltés után is előhívható');
+}

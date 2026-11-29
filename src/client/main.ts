@@ -27,7 +27,7 @@ import { createMobView, createPlayerView } from './mobview';
 import { EAT_TIME, createHandItem } from './handitem';
 import { createInventoryPreview } from './invpreview';
 import { createCollapse } from './collapse';
-import { Mob, MobManager, TAME, mobDrops, type MobCtx, type MobKind } from '../shared/mobs';
+import { MOB_DEFS, Mob, MobManager, STABLE_SLOTS, TAME, mobDrops, type MobCtx, type MobKind } from '../shared/mobs';
 import { GameServer, HOST_ID } from '../shared/gameserver';
 import type { ClientMsg, MobState, PlayerState } from '../shared/protocol';
 import { createRemotePlayers } from './remoteplayers';
@@ -412,7 +412,7 @@ async function main(): Promise<void> {
     });
     sim = simulation.fluids; crops = simulation.crops; gravity = simulation.gravity;
     mobs = new MobManager(world);
-    if (save) mobs.importPersistent(save.mobs, save.pop);
+    if (save) mobs.importPersistent(save.mobs, save.pop, save.stable);
     world.onChunkLoad = (cx, cz) => { if (!guest) mobs.chunkLoaded(cx, cz); };
     mobView.clear();
     dirty.clear();
@@ -458,7 +458,7 @@ async function main(): Promise<void> {
     const p = player.pos;
     writeSave(current.id, {
       name: current.name, created: current.created, seed: world.seed, edits: world.exportEdits(), pos: [p.x, p.y, p.z], yaw: player.yaw, pitch: player.pitch,
-      time: timeOfDay, day: dayCount, furnaces: [...furnaces].map(([k, f]) => [...k.split(',').map(Number), ...f.toFlat()]), chests: [...chests].map(([k, c]) => [...k.split(',').map(Number), ...c.toFlat()]), mode, hp: health.hp, food: health.food, sat: health.saturation, inv: inv.toFlat(), arm: inv.armorFlat(), mobs: mobs.exportPersistent(), pop: [...mobs.populated],
+      time: timeOfDay, day: dayCount, furnaces: [...furnaces].map(([k, f]) => [...k.split(',').map(Number), ...f.toFlat()]), chests: [...chests].map(([k, c]) => [...k.split(',').map(Number), ...c.toFlat()]), mode, hp: health.hp, food: health.food, sat: health.saturation, inv: inv.toFlat(), arm: inv.armorFlat(), mobs: mobs.exportPersistent(), pop: [...mobs.populated], stable: mobs.stable,
     });
   };
 
@@ -1008,6 +1008,7 @@ async function main(): Promise<void> {
   function closeUI(viaEsc = false) {
     if (state !== 'inventory') return;
     invEl.hidden = true;
+    petsEl.hidden = true;
     invSearch.blur();
     bag.close();
     dropFocus();
@@ -1026,6 +1027,59 @@ async function main(): Promise<void> {
       document.addEventListener('keyup', relock);
     } else input.lock();
   }
+  // ---------- kísérők (istálló) ----------
+  const petsEl = $('pets'), petsList = $('pets-list');
+  let releaseArm = -1;
+  const petName = (k: string, hp: number) => `${MOB_DEFS[k as MobKind]?.name ?? k} (${Math.ceil(hp)} HP)`;
+  const renderPets = () => {
+    petsList.textContent = '';
+    const row = (label: string, active: boolean, btns: [string, () => void][]) => {
+      const r = document.createElement('div');
+      r.className = 'pet-row' + (active ? ' active' : '');
+      const n = document.createElement('span');
+      n.className = 'pet-name'; n.textContent = label;
+      r.appendChild(n);
+      for (const [t, fn] of btns) {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'btn'; b.textContent = t;
+        b.addEventListener('click', fn);
+        r.appendChild(b);
+      }
+      petsList.appendChild(r);
+    };
+    const pet = mobs.petOf(HOST_ID);
+    if (pet) row(petName(pet.kind, pet.hp), true, [['Stow', () => {
+      const r = mobs.stow(HOST_ID);
+      if (r === 'full') say('The stable is full'); releaseArm = -1; renderPets();
+    }]]);
+    else row('No active companion', false, []);
+    mobs.stable.forEach((e, i) => {
+      row(petName(e.k, e.hp), false, [
+        ['Call', () => { const r = mobs.callPet(HOST_ID, i, player.pos.x, player.pos.y, player.pos.z); if (r === 'hasPet') say('Stow your companion first'); else if (r === 'ok') closeUI(); releaseArm = -1; renderPets(); }],
+        [releaseArm === i ? 'Sure?' : 'Release', () => { if (releaseArm === i) { mobs.release(i); releaseArm = -1; } else releaseArm = i; renderPets(); }],
+      ]);
+    });
+    const free = STABLE_SLOTS - mobs.stable.length;
+    const f = document.createElement('div');
+    f.className = 'hint'; f.textContent = `Stable: ${mobs.stable.length} / ${STABLE_SLOTS}${free ? '' : ' (full)'}`;
+    petsList.appendChild(f);
+  };
+  const openPets = () => {
+    if (state !== 'playing') return;
+    if (guest) { say('Companions are host-only for now'); return; }
+    state = 'inventory';
+    input.enabled = false;
+    input.reset();
+    if (document.pointerLockElement) document.exitPointerLock();
+    releaseArm = -1;
+    renderPets();
+    petsEl.hidden = false;
+  };
+  $('pets-close').addEventListener('click', () => closeUI());
+  $('btn-pets').addEventListener('click', () => openPets());
+  document.addEventListener('keydown', (e) => {
+    if (state === 'playing' && e.code === 'KeyP' && !e.repeat && !(e.target instanceof HTMLInputElement)) openPets();
+  });
   bag.onClose = () => closeUI();
   input.onView = () => { if (state === 'playing') { viewMode = ((viewMode + 1) % 3) as 0 | 1 | 2; thirdPerson = viewMode > 0; } };
   input.onInventory = () => (state === 'inventory' ? closeUI() : mode === 'creative' ? openPicker() : openBag(2));

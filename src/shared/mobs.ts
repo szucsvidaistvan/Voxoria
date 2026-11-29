@@ -146,6 +146,8 @@ export const TAME: Partial<Record<MobKind, { items: string[]; chance: number }>>
 };
 /** szelídítés-varázslás ideje (mp): kézzel, illetve a kedvelt tárggyal (gyorsabb) */
 export const TAME_CAST = 6, TAME_CAST_QUICK = 3;
+/** az istállóban tárolható kísérők száma (az aktív kísérőn felül) */
+export const STABLE_SLOTS = 5;
 /** a varázslás megszakad, ha a varázsló ennél messzebb mozdul a kezdőponttól, vagy a mobtól ennél távolabb kerül */
 const CAST_MOVE = 1.6, CAST_RANGE = 8;
 /** a gazdát védő szelídített fajok */
@@ -767,6 +769,8 @@ export class MobManager {
   private creatureT = CREATURE_CYCLE;
   /** a már benépesített chunkok (a mentéssel együtt marad, hogy újratöltéskor ne szülessenek újra az állatok) */
   populated = new Set<string>();
+  /** az istálló: a hoszt eltett kísérői (a mentéssel együtt maradnak; nincsenek a világban) */
+  stable: SavedMob[] = [];
 
   constructor(private world: World) {}
 
@@ -1036,18 +1040,51 @@ export class MobManager {
   exportPersistent(): SavedMob[] {
     const keep = this.mobs.filter((m) => !m.dead && (m.persistent || catOf(m.kind) === 'creature'));
     keep.sort((a, b) => Number(b.persistent) - Number(a.persistent));
-    return keep.slice(0, SAVE_MOB_LIMIT).map((m) => {
-      const e: SavedMob = { k: m.kind, x: +m.x.toFixed(2), y: +m.y.toFixed(2), z: +m.z.toFixed(2), yaw: +m.yaw.toFixed(2), hp: m.hp, v: m.variant };
-      if (m.persistent) e.p = 1;
-      if (m.tamed) e.t = 1;
-      if (m.sitting) e.s = 1;
-      return e;
-    });
+    return keep.slice(0, SAVE_MOB_LIMIT).map((m) => this.saveOf(m));
+  }
+
+  private saveOf(m: Mob): SavedMob {
+    const e: SavedMob = { k: m.kind, x: +m.x.toFixed(2), y: +m.y.toFixed(2), z: +m.z.toFixed(2), yaw: +m.yaw.toFixed(2), hp: m.hp, v: m.variant };
+    if (m.persistent) e.p = 1;
+    if (m.tamed) e.t = 1;
+    if (m.sitting) e.s = 1;
+    return e;
+  }
+
+  /** Az aktív kísérő eltevése az istállóba (a világból eltűnik). 'ok' | 'none' (nincs kísérő) | 'full' (nincs szabad hely) */
+  stow(owner: number): 'ok' | 'none' | 'full' {
+    const pet = this.petOf(owner);
+    if (!pet) return 'none';
+    if (this.stable.length >= STABLE_SLOTS) return 'full';
+    this.stable.push(this.saveOf(pet));
+    this.mobs.splice(this.mobs.indexOf(pet), 1);
+    return 'ok';
+  }
+
+  /** Egy istállóbeli kísérő előhívása a (x, y, z) pont mellé; csak akkor, ha nincs aktív kísérő. */
+  callPet(owner: number, idx: number, x: number, y: number, z: number): 'ok' | 'none' | 'hasPet' {
+    if (this.petOf(owner)) return 'hasPet';
+    const e = this.stable[idx];
+    if (!e || !(e.k in MOB_DEFS)) return 'none';
+    const def = MOB_DEFS[e.k as MobKind];
+    const free = !boxBlocked(this.world, x + 1.2, y, z, def.hw, def.h);
+    const m = this.spawn(e.k as MobKind, free ? x + 1.2 : x, y, z);
+    m.hp = Math.min(e.hp, def.hp); m.variant = e.v; m.tamed = true; m.persistent = true; m.owner = owner; m.sitting = false;
+    this.stable.splice(idx, 1);
+    return 'ok';
+  }
+
+  /** Egy istállóbeli kísérő végleges elengedése */
+  release(idx: number): boolean {
+    if (idx < 0 || idx >= this.stable.length) return false;
+    this.stable.splice(idx, 1);
+    return true;
   }
 
   /** A mentett mobok visszatöltése (ismeretlen fajt kihagy) */
-  importPersistent(list: SavedMob[] | undefined, populated?: string[]): void {
+  importPersistent(list: SavedMob[] | undefined, populated?: string[], stable?: SavedMob[]): void {
     for (const k of populated ?? []) this.populated.add(k);
+    this.stable = (stable ?? []).filter((e) => e.k in MOB_DEFS).slice(0, STABLE_SLOTS);
     for (const e of list ?? []) {
       if (!(e.k in MOB_DEFS)) continue;
       const m = this.spawn(e.k as MobKind, e.x, e.y, e.z);

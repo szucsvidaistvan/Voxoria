@@ -41,6 +41,8 @@ export interface SaveData {
   mobs?: { k: string; x: number; y: number; z: number; yaw: number; hp: number; v: number; p?: 1 }[];
   /** a már benépesített chunkok ("cx,cz"), hogy újratöltéskor ne szülessenek újra az állatok */
   pop?: string[];
+  /** az istállóban tárolt kísérők */
+  stable?: { k: string; x: number; y: number; z: number; yaw: number; hp: number; v: number; p?: 1; t?: 1; s?: 1 }[];
 }
 
 export interface Settings {
