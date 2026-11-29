@@ -7,6 +7,13 @@ import { buildCubeGeo } from './blockgeo';
 import { extrudeItem, itemImage } from './itemgeo';
 import { MODEL_SCALE, TEXTURED, TINT, VARIANT_SKINS, armorParts, partGeom, type TPart, type TexName } from './mobmodels';
 
+/** ülő póz fajonként: dőlésszög (rad), a forgáspont (px a modell origójától: y fent, z hátra) és a lelapítás */
+const SIT: Partial<Record<MobKind, { tilt: number; pz: number; py: number; squash: number; fold: boolean }>> = {
+  cat: { tilt: 0.7, pz: 8, py: 3, squash: 1, fold: true },
+  wolf: { tilt: 0.6, pz: 8, py: 4, squash: 1, fold: true },
+};
+const SIT_DEFAULT = { tilt: 0.3, pz: 8, py: 4, squash: 0.82, fold: false };
+
 /**
  * A mobok megjelenítése: a háziállatok a Good Vibes csomag lény-skinjeivel textúrázott dobozmodellek (mobmodels.ts),
  * a zombi és a csontváz is textúrázott modell,
@@ -224,16 +231,24 @@ export function createMobView(scene: THREE.Scene, base: string = import.meta.env
           v.root.scale.set(base * sxz, base * sy, base * sxz);
         }
 
+        let sitK = 0, sitTilt = 0, sitFold = false;
         if (m.tamed) {
-          // ülő póz: a szelídített mob lelapul és a mellső fele kissé megemelkedik (simítva)
+          // ülő póz: a szelídített mob a hátsó részére ül (a törzs a feneke körül megemelkedik, az első lábak függőlegesek maradnak)
           const prev = (v.root.userData.sit as number | undefined) ?? 0;
-          const cur = prev + ((m.sitting ? 1 : 0) - prev) * Math.min(1, dtv * 8);
-          v.root.userData.sit = cur;
-          if (cur > 0.002) {
+          sitK = prev + ((m.sitting ? 1 : 0) - prev) * Math.min(1, dtv * 8);
+          v.root.userData.sit = sitK;
+          if (sitK > 0.002) {
+            const sp = SIT[m.kind] ?? SIT_DEFAULT;
+            sitTilt = sp.tilt * sitK;
+            sitFold = sp.fold;
             const base = MODEL_SCALE[m.kind] ?? 1;
-            v.root.scale.set(base, base * (1 - 0.25 * cur), base);
+            v.root.scale.set(base, base * (1 - (1 - sp.squash) * sitK), base);
             v.root.rotation.order = 'YXZ';
-            v.root.rotation.set(0.4 * cur, m.yaw, 0);
+            v.root.rotation.set(sitTilt, m.yaw, 0);
+            // a forgás a fenék (hátsó láb tövének) pontja körül történjen, ne a test közepe körül
+            const P = new THREE.Vector3(0, (sp.py / 16) * base, (sp.pz / 16) * base);
+            const qYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), m.yaw);
+            v.root.position.add(P.clone().applyQuaternion(qYaw).sub(P.clone().applyQuaternion(v.root.quaternion)));
           }
         }
 
@@ -264,6 +279,10 @@ export function createMobView(scene: THREE.Scene, base: string = import.meta.env
             continue;
           }
           l.g.rotation.x = (m.aim > 0 ? l.aim : l.tilt) + (m.aim > 0 ? 0 : sw * l.swing);
+          if (sitTilt > 0 && l.swing) {
+            // ülve az első lábak függőlegesek maradnak; a hátsók (macska, farkas) előre összehajtva a földön fekszenek
+            l.g.rotation.x = sitFold && l.g.position.z > 0 ? 1.25 * sitK - sitTilt : -sitTilt;
+          }
           if (l.flap) l.g.rotation.z = l.flap * (m.onGround ? 0.1 : 0.9 + Math.sin(time * 30) * 0.5);
           if (l.lift) {
             // pókláb: előre lendítés közben felemelkedik, hátra lendítés közben (a talajon) tolja a testet; az előjel adja a fázist
