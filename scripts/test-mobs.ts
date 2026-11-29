@@ -269,36 +269,71 @@ if (fails) { console.error(fails, 'hiba'); process.exit(1); }
   const top = 201;
   const mm = new MobManager(w);
   const wolf = mm.spawn('wolf', 0.5, top, 0.5);
-  ok(mm.interact(wolf, 'bone', () => 0.99) === 'failed' && !wolf.tamed, 'a szelídítés esélyre sikertelen is lehet');
-  ok(mm.interact(wolf, 'cod', () => 0) === 'none', 'rossz tárgy nem szelídít');
-  ok(mm.interact(mm.spawn('pig', 3.5, top, 0.5), 'bone') === 'none', 'a disznó nem szelídíthető');
-  ok(mm.interact(wolf, 'bone', () => 0) === 'tamed' && wolf.tamed && wolf.persistent && !wolf.angry, 'a szelídítés sikerül, a mob tartós lesz');
-  wolf.hurt(1, 5, 5);
-  ok(!wolf.angry && !wolf.alert, 'a szelídített farkas a sebzéstől nem haragszik és nem riaszt');
+  const tameNow = (m: any, owner = 0) => { m.tamed = true; m.persistent = true; m.owner = owner; };
+  ok(mm.beginTame(mm.spawn('pig', 3.5, top, 0.5), 0, 0.5, 0.5, false) === 'no', 'a disznó nem szelídíthető');
+  // varázslás: a gazda mozdulatlanul áll, a mob megáll; 6 mp után szelídül
+  const cp = { id: 0, x: 3.5, y: top, z: 0.5, target: true, hurt: () => {} };
+  const cctx = { players: [cp], day: true, onDie: () => {} };
+  ok(mm.beginTame(wolf, 0, cp.x, cp.z, false) === 'started' && mm.tameProgress(0) === 0, 'a szelídítés-varázslás elindul');
+  for (let i = 0; i < 60 * 3; i++) mm.update(1 / 60, cctx);
+  ok(!wolf.tamed && mm.tameProgress(0) > 0.4 && mm.tameProgress(0) < 0.6, 'félidőben még nem szelídített, a folyamatjelző ~50%');
+  for (let i = 0; i < 60 * 3.3; i++) mm.update(1 / 60, cctx);
+  ok(wolf.tamed && wolf.persistent && wolf.owner === 0 && mm.tameProgress(0) === -1 && !wolf.angry, 'a varázslás végén a mob a gazdáé és tartós');
+  // a kedvelt tárggyal fele idő (3 mp)
+  ok(mm.beginTame(mm.spawn('cat', 2.5, top, 1.5), 0, cp.x, cp.z, true) === 'hasPet', 'egyszerre csak egy kísérő lehet');
+  const mq = new MobManager(w), cq = mq.spawn('cat', 2.5, top, 0.5);
+  ok(mq.beginTame(cq, 0, cp.x, cp.z, true) === 'started', 'a kedvelt tárggyal is indul');
+  for (let i = 0; i < 60 * 3.2; i++) mq.update(1 / 60, cctx);
+  ok(cq.tamed, 'a kedvelt tárggyal 3 mp elég');
+  // megszakítás: elmozdulás, sebzés, nagy távolság
+  const mi = new MobManager(w);
+  const m1 = mi.spawn('wolf', 0.5, top, 0.5);
+  const mp = { id: 0, x: 3.5, y: top, z: 0.5, target: true, hurt: () => {} };
+  const ictx = { players: [mp], day: true, onDie: () => {} };
+  mi.beginTame(m1, 0, mp.x, mp.z, false);
+  for (let i = 0; i < 60; i++) mi.update(1 / 60, ictx);
+  mp.x += 3;
+  mi.update(1 / 60, ictx);
+  ok(!m1.tamed && m1.tameTotal === 0 && mi.tameProgress(0) === -1, 'ha a varázsló elmozdul, a szelídítés megszakad');
+  mp.x = 3.5; mi.beginTame(m1, 0, mp.x, mp.z, false);
+  for (let i = 0; i < 30; i++) mi.update(1 / 60, ictx);
+  m1.hurt(1, 5, 5);
+  mi.update(1 / 60, ictx);
+  ok(!m1.tamed && m1.tameTotal === 0, 'ha a mobot megsebzik, a szelídítés megszakad');
+  const m2 = mi.spawn('horse', 0.5, top, 2.5);
+  ok(mi.beginTame(m2, 1, 40, 40, false) === 'no', 'túl messziről nem indítható');
+  ok(mi.beginTame(m2, 1, 3.5, 2.5, false) === 'started' && mi.beginTame(m2, 0, 3.5, 2.5, false) === 'busy', 'egy mobot egyszerre egy játékos szelídít');
+  // a gazdán kívül más nem parancsolhat
+  ok(mm.interact(wolf, null, 1) === 'none', 'idegen játékos nem ülteti le a kísérőt');
   const cat = mm.spawn('cat', 2.5, top, 0.5), par = mm.spawn('parrot', 2.5, top, 2.5), hor = mm.spawn('horse', 5.5, top, 2.5);
-  ok(mm.interact(cat, 'salmon', () => 0) === 'tamed' && mm.interact(par, 'wheat_seeds', () => 0) === 'tamed' && mm.interact(hor, 'apple', () => 0) === 'tamed', 'macska hallal, papagáj maggal, ló almával szelídül');
+  tameNow(cat); tameNow(par); tameNow(hor);
+  // követés: a gazdát követi, nem a legközelebbi játékost
+  const mf = new MobManager(w), fw = mf.spawn('wolf', 0.5, top, 0.5); tameNow(fw, 1);
+  const stranger = { id: 0, x: 1.5, y: top, z: 0.5, target: true, hurt: () => {} }, boss = { id: 1, x: 30.5, y: top, z: 0.5, target: true, hurt: () => {} };
+  for (let i = 0; i < 60 * 10; i++) mf.update(1 / 60, { players: [stranger, boss], day: true, onDie: () => {} });
+  ok(Math.hypot(fw.x - boss.x, fw.z - boss.z) < 6, 'a kísérő a gazdáját követi, nem a legközelebbi idegent');
 
   // követés
-  const pl = { x: 20.5, y: top, z: 0.5, target: true, hurt: () => {} };
+  const pl = { id: 0, x: 20.5, y: top, z: 0.5, target: true, hurt: () => {} };
   const ctx = { players: [pl], day: true, onDie: () => {} };
   const d0 = Math.hypot(wolf.x - pl.x, wolf.z - pl.z);
   for (let i = 0; i < 60 * 8; i++) mm.update(1 / 60, ctx);
   const d1 = Math.hypot(wolf.x - pl.x, wolf.z - pl.z);
   ok(d0 > 15 && d1 < 5, `a szelídített farkas követi a játékost (${d0.toFixed(0)} → ${d1.toFixed(1)} blokk)`);
   // ülve marad
-  ok(mm.interact(wolf, null) === 'sit' && wolf.sitting, 'jobb klikk leülteti');
+  ok(mm.interact(wolf, null, 0) === 'sit' && wolf.sitting, 'jobb klikk leülteti');
   pl.x = 30.5;
   const sx = wolf.x;
   for (let i = 0; i < 60 * 3; i++) mm.update(1 / 60, ctx);
   ok(Math.abs(wolf.x - sx) < 0.5, 'az ülő mob nem követ');
-  ok(mm.interact(wolf, null) === 'stand' && !wolf.sitting, 'újabb klikk feláll');
+  ok(mm.interact(wolf, null, 0) === 'stand' && !wolf.sitting, 'újabb klikk feláll');
   // teleport, ha túl messze marad
   pl.x = 46.5;
   mm.update(1 / 60, ctx);
   ok(Math.hypot(wolf.x - pl.x, wolf.z - pl.z) < 3, 'a túl messzi szelídített mob a gazdához teleportál');
   // etetés gyógyít
   wolf.hp = 5;
-  ok(mm.interact(wolf, 'bone') === 'fed' && wolf.hp === 9, 'a csont gyógyítja a szelídített farkast');
+  ok(mm.interact(wolf, 'bone', 0) === 'fed' && wolf.hp === 9, 'a csont gyógyítja a szelídített farkast');
   // mentés
   wolf.sitting = true;
   const saved = JSON.parse(JSON.stringify(mm.exportPersistent()));
@@ -319,8 +354,8 @@ if (fails) { console.error(fails, 'hiba'); process.exit(1); }
   for (let x = -12; x <= 48; x++) for (let z = -12; z <= 12; z++) { w.setBlock(x, 200, z, B.STONE); for (let y = 201; y < 212; y++) w.setBlock(x, y, z, 0); }
   const top = 201;
   const mm = new MobManager(w);
-  const wolf = mm.spawn('wolf', 0.5, top, 0.5); mm.interact(wolf, 'bone', () => 0);
-  const pl = { x: 0.5, y: top, z: 2.5, target: true, hurt: () => {} };
+  const wolf = mm.spawn('wolf', 0.5, top, 0.5); wolf.tamed = true; wolf.persistent = true; wolf.owner = 0;
+  const pl = { id: 0, x: 0.5, y: top, z: 2.5, target: true, hurt: () => {} };
   const died: string[] = [];
   const ctx = { players: [pl], day: false, onDie: (m: { kind: string }) => { died.push(m.kind); } };
   const zom = mm.spawn('zombie', 8.5, top, 0.5);
@@ -328,17 +363,17 @@ if (fails) { console.error(fails, 'hiba'); process.exit(1); }
   ok(died.includes('zombie') && zom.hp <= 0, 'a szelídített farkas elintézi a gazdát fenyegető zombit');
   // ülő farkas nem véd
   const mm2 = new MobManager(w);
-  const w2 = mm2.spawn('wolf', 0.5, top, 0.5); mm2.interact(w2, 'bone', () => 0); mm2.interact(w2, null); // leül
+  const w2 = mm2.spawn('wolf', 0.5, top, 0.5); w2.tamed = true; w2.persistent = true; w2.owner = 0; mm2.interact(w2, null, 0); // leül
   const z2 = mm2.spawn('zombie', 6.5, top, 0.5);
   const hp0 = z2.hp;
-  const pl2 = { x: 40.5, y: top, z: 8.5, target: true, hurt: () => {} };
+  const pl2 = { id: 0, x: 40.5, y: top, z: 8.5, target: true, hurt: () => {} };
   for (let i = 0; i < 60 * 6; i++) mm2.update(1 / 60, { players: [pl2], day: false, onDie: () => {} });
   ok(w2.sitting && z2.hp === hp0, 'az ülő farkas nem támad');
   // a gazdától messzi szörnyet nem üldözi
   const mm3 = new MobManager(w);
-  const w3 = mm3.spawn('wolf', 0.5, top, 0.5); mm3.interact(w3, 'bone', () => 0);
+  const w3 = mm3.spawn('wolf', 0.5, top, 0.5); w3.tamed = true; w3.persistent = true; w3.owner = 0;
   const z3 = mm3.spawn('zombie', 11.5, top, 8.5);
-  const pl3 = { x: -10.5, y: top, z: -9.5, target: true, hurt: () => {} };
+  const pl3 = { id: 0, x: -10.5, y: top, z: -9.5, target: true, hurt: () => {} };
   for (let i = 0; i < 60; i++) mm3.update(1 / 60, { players: [pl3], day: false, onDie: () => {} });
   ok(w3.guard === null, 'a gazdától távoli szörnyre nem indul támadásra');
 }

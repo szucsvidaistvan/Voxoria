@@ -85,18 +85,23 @@ m.x = 50;
 a.send({ t: 'attack', mob: m.id, damage: 3 });
 ok(log.attacks.length === 1, 'messzi mob nem támadható');
 
-// szelídítés vendégként: a host dönt, a jelző a pillanatképben utazik
+// szelídítés vendégként: varázslás, a host dönt; a folyamatjelző a vendégnek megy
 {
   const wolf = new Mob('wolf' as never, 2, 70, 2);
   mobs.mobs.push(wolf);
+  const aId = server.mobPlayers().find((p) => p.id !== 0)!.id!;
   a.send({ t: 'interact', mob: wolf.id, item: 'cod' });
-  ok(!wolf.tamed, 'rossz tárggyal nem szelídül');
-  const orig = Math.random; Math.random = () => 0;
+  ok(wolf.tameTotal === 6 && wolf.tameBy === aId && !wolf.tamed, 'a vendég varázslást indít (rossz tárggyal 6 mp)');
+  wolf.tameTotal = 0; wolf.tameBy = -1;
   a.send({ t: 'interact', mob: wolf.id, item: 'bone' });
-  Math.random = orig;
-  ok(wolf.tamed && wolf.persistent, 'a vendég csonttal megszelídíti a farkast');
+  ok(wolf.tameTotal === 3, 'a kedvelt tárggyal 3 mp');
+  const ctx = { players: server.mobPlayers(), day: true, onDie: () => {} };
+  for (let i = 0; i < 70; i++) mobs.update(1 / 20, ctx);
+  ok(wolf.tamed && wolf.persistent && wolf.owner === aId, 'a varázslás végén a farkas a vendégé');
   a.send({ t: 'interact', mob: wolf.id, item: null });
-  ok(wolf.sitting, 'a vendég leülteti a szelídített mobot');
+  ok(wolf.sitting, 'a gazda leülteti a kísérőt');
+  b.send({ t: 'interact', mob: wolf.id, item: null });
+  ok(wolf.sitting, 'más vendég nem parancsolhat a kísérőnek');
   wolf.x = 90;
   a.send({ t: 'interact', mob: wolf.id, item: null });
   ok(wolf.sitting, 'messzi mobbal nem lehet interakcióba lépni');

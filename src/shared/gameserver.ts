@@ -6,7 +6,7 @@
  * A host saját játékosa is játékos (HOST_ID): a main ciklus `setLocal`-lal adja át az állapotát, és a
  * hookokon át kapja a világ eseményeit.
  */
-import type { MobManager, MobPlayer, Mob } from './mobs';
+import { TAME, type MobManager, type MobPlayer, type Mob } from './mobs';
 import type { BlockEdit, ClientMsg, DropState, FellCell, MobState, PlayerId, PlayerState, ServerMsg } from './protocol';
 import { PROTOCOL_VERSION } from './protocol';
 import { CS } from './noise';
@@ -61,6 +61,8 @@ interface Remote {
   /** hello megjött */
   joined: boolean;
   sleeping: boolean;
+  /** a vendég épp kap szelídítés-folyamatjelzőt */
+  tameShown?: boolean;
 }
 
 const emptyState = (id: PlayerId, name: string): PlayerState => ({
@@ -257,13 +259,16 @@ export class GameServer {
     const m = this.mobs.mobs.find((q) => q.id === mobId && !q.dead);
     if (!m || (item !== null && typeof item !== 'string')) return;
     if (Math.hypot(m.x - r.state.x, m.y - r.state.y, m.z - r.state.z) > 7) return;
-    this.mobs.interact(m, item);
+    if (m.tamed) { this.mobs.interact(m, item, r.state.id); return; }
+    const t = TAME[m.kind];
+    this.mobs.beginTame(m, r.state.id, r.state.x, r.state.z, !!(t && item && t.items.includes(item)));
   }
 
   private attack(r: Remote, mobId: number, damage: number): void {
     const m = this.mobs.mobs.find((q) => q.id === mobId && !q.dead);
     if (!m || !Number.isFinite(damage)) return;
     if (Math.hypot(m.x - r.state.x, m.y - r.state.y, m.z - r.state.z) > 7) return;
+    this.mobs.petAssist(r.state.id, m);
     this.hooks.attack(m, Math.max(0, Math.min(damage, 12)), r.state);
   }
 
@@ -284,13 +289,13 @@ export class GameServer {
   /** A mobok szemszögéből a játékosok: a host és a belépett vendégek. */
   mobPlayers(): MobPlayer[] {
     const out: MobPlayer[] = [{
-      x: this.local.x, y: this.local.y, z: this.local.z, target: this.localTarget,
+      id: HOST_ID, x: this.local.x, y: this.local.y, z: this.local.z, target: this.localTarget,
       hurt: (dmg, fx, fz) => this.hooks.hurtHost(dmg, fx, fz),
     }];
     for (const r of this.remotes.values()) {
       if (!r.joined) continue;
       out.push({
-        x: r.state.x, y: r.state.y, z: r.state.z, target: true,
+        id: r.state.id, x: r.state.x, y: r.state.y, z: r.state.z, target: true,
         hurt: (dmg, fx, fz) => r.conn.send({ t: 'hurt', dmg, fx, fz }),
       });
     }
@@ -324,6 +329,9 @@ export class GameServer {
     const mobs = this.mobs.mobs.filter((m) => m.far <= 112).map((m) => this.mobState(m));
     for (const r of this.remotes.values()) {
       if (!r.joined) continue;
+      // szelídítés-varázslás folyamatjelző (a varázslónak, amíg tart, majd egy záró −1)
+      const tp = this.mobs.tameProgress(r.state.id);
+      if (tp >= 0 || r.tameShown) { r.conn.send({ t: 'tamebar', p: tp }, false); r.tameShown = tp >= 0; }
       // mindenki mást lát, magát nem (a vendég a saját helyét maga számolja)
       r.conn.send({ t: 'snapshot', players: players.filter((p) => p.id !== r.state.id), mobs, time: clock.time, day: clock.day }, false);
     }

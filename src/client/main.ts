@@ -28,7 +28,7 @@ import { EAT_TIME, createHandItem } from './handitem';
 import { createInventoryPreview } from './invpreview';
 import { createCollapse } from './collapse';
 import { Mob, MobManager, TAME, mobDrops, type MobCtx, type MobKind } from '../shared/mobs';
-import { GameServer } from '../shared/gameserver';
+import { GameServer, HOST_ID } from '../shared/gameserver';
 import type { ClientMsg, MobState, PlayerState } from '../shared/protocol';
 import { createRemotePlayers } from './remoteplayers';
 import { GuestClient } from './net/guest';
@@ -735,6 +735,7 @@ async function main(): Promise<void> {
       welcome: (w) => startGuestWorld(w.seed, w.time, w.day, w.players.find((p) => p.id === 0) ?? w.players[0]),
       reject: (reason) => { mpUi?.setStatus(`The host refused you: ${reason}`); stopNet(); },
       edits: (list) => { for (const e of list) applyRemoteEdit(e.x, e.y, e.z, e.id); },
+      tamebar: (p) => { guestTameP = p; },
       snapshot: (players, ms, time, day) => {
         guestPlayers = players;
         syncGuestMobs(ms);
@@ -1660,7 +1661,7 @@ async function main(): Promise<void> {
   const makeMobCtx = (sky: { elevation: number }): MobCtx => ({
     // hostolva a vendégek is célpontok (a szerver adja a játékosok listáját)
     players: server ? server.mobPlayers() : [{
-      x: player.pos.x, y: player.pos.y, z: player.pos.z,
+      id: HOST_ID, x: player.pos.x, y: player.pos.y, z: player.pos.z,
       target: mode === 'survival' && !health.dead,
       hurt: hurtLocal,
     }],
@@ -1678,24 +1679,48 @@ async function main(): Promise<void> {
   };
   /** Jobb klikk egy mobra: szelídítés / etetés / ültetés. Igaz, ha a kattintást ez elhasználta. */
   const consumeHeld = () => { inv.takeOne(input.hotbar); paintHotbar(); };
+  /** rövid üzenet a hotbar fölött */
+  const say = (text: string) => {
+    heldName.textContent = text;
+    heldName.classList.add('show');
+    window.clearTimeout(heldTimer);
+    heldTimer = window.setTimeout(() => heldName.classList.remove('show'), 1800);
+  };
   const interactMob = (m: Mob): boolean => {
     const t = TAME[m.kind];
     if (!t) return false;
     const key = heldTameKey();
     const likes = !!key && t.items.includes(key);
-    if (!m.tamed && !likes) return false;
     if (guest) {
       const sid = serverIdOf.get(m);
       if (sid === undefined) return false;
       guest.sendInteract(sid, key);
-      if (likes && !m.tamed && mode === 'survival') consumeHeld();
+      if (!m.tamed && likes && mode === 'survival') consumeHeld();
       return true;
     }
-    const res = mobs.interact(m, key);
-    if ((res === 'tamed' || res === 'failed' || res === 'fed') && mode === 'survival') consumeHeld();
+    if (!m.tamed) {
+      // WoW-szerű szelídítés: megállva varázsolsz (6 mp, a kedvelt tárggyal 3 mp); mozgás vagy sebzés megszakítja
+      const r = mobs.beginTame(m, HOST_ID, player.pos.x, player.pos.z, likes);
+      if (r === 'started') { if (likes && mode === 'survival') consumeHeld(); say(`Taming ${m.def.name}… stand still`); }
+      else if (r === 'hasPet') say('You already have a companion');
+      else if (r === 'busy') say('Someone is already taming it');
+      else say('Too far away');
+      return true;
+    }
+    const res = mobs.interact(m, key, HOST_ID);
+    if (res === 'fed' && mode === 'survival') consumeHeld();
+    if (res === 'sit') say('Stay'); else if (res === 'stand') say('Follow');
     return res !== 'none';
   };
 
+  /** szelídítés-folyamatjelző (vendégként a host küldi a folyamatot) */
+  let guestTameP = -1;
+  const tameBarEl = $('tamebar'), tameFillEl = $('tamebar-fill');
+  const updateTameBar = (p: number) => {
+    const show = p >= 0;
+    if (tameBarEl.hidden === show) tameBarEl.hidden = !show;
+    if (show) tameFillEl.style.width = `${Math.round(p * 100)}%`;
+  };
   let lastAttack = 0;
   /** A játékos ütése: a kézben tartott eszköz sebzése (kézzel 1), esés közben kritikus (1,5x); kreatívban egy ütés elég */
   const attackMob = (m: Mob) => {
@@ -1709,7 +1734,7 @@ async function main(): Promise<void> {
       // vendégként a host dönt a sebzésről; itt csak a villanás látszik azonnal
       if (sid !== undefined) guest.sendAttack(sid, dmg);
       m.hurtT = 0.4;
-    } else if (m.hurt(dmg, player.pos.x, player.pos.z)) onMobDie(m);
+    } else { mobs.petAssist(HOST_ID, m); if (m.hurt(dmg, player.pos.x, player.pos.z)) onMobDie(m); }
     if (mode === 'survival') {
       health.exhaust(0.1);
       // a kard 1, a többi eszköz 2 kopást kap egy ütéstől
@@ -1956,12 +1981,14 @@ async function main(): Promise<void> {
       }
       if (guest) {
         if (settings.mobs !== 'off') guestMobsStep(dt);
+        updateTameBar(guestTameP);
       } else if (settings.mobs !== 'off') {
         if (state !== 'dead') {
           const night = sky.elevation < -0.05;
           mobs.spawnTick(dt, server ? server.mobPlayers() : [{ x: player.pos.x, y: player.pos.y, z: player.pos.z }], night, mode === 'survival' && settings.mobs === 'on');
         }
         mobs.update(dt, makeMobCtx(sky));
+        updateTameBar(mobs.tameProgress(HOST_ID));
       }
       server?.tick(dt);
       mobView.sync(mobs.mobs, sky.light, now / 1000);
