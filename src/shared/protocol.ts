@@ -83,6 +83,8 @@ export type ServerMsg =
   | { t: 'mobGone'; id: number }
   /** egy mob megsebezte a játékost (a kliens alkalmazza: páncél, lökés, életerő) */
   | { t: 'hurt'; dmg: number; fx: number; fz: number }
+  /** szelídítés-varázslás állása 0..1 (−1: vége / megszakadt) */
+  | { t: 'tamebar'; p: number }
   | { t: 'dropAdd'; drops: DropState[] }
   | { t: 'dropDel'; id: number }
   /** a felvett tárgy a vendég tárolójába kerül */

@@ -124,6 +124,22 @@ html, body {
   transition: opacity 0.35s;
 }
 #held-name.show { opacity: 1; transition: opacity 0.05s; }
+/* szelídítés-varázslás folyamatjelző */
+#tamebar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(max(12px, env(safe-area-inset-bottom)) + 128px);
+  transform: translateX(-50%);
+  width: min(260px, 70vw);
+  height: 22px;
+  background: rgba(14, 26, 51, 0.8);
+  box-shadow: inset 0 0 0 2px var(--edge);
+  pointer-events: none;
+  overflow: hidden;
+}
+#tamebar-fill { position: absolute; inset: 0 auto 0 0; width: 0; background: #c9a227; }
+#tamebar-text { position: relative; display: block; text-align: center; line-height: 22px; font-size: 0.8rem; color: var(--chalk); }
+body.touch #tamebar { bottom: auto; top: calc(max(8px, env(safe-area-inset-top)) + 150px); }
 
 #resume-hint {
   position: fixed;

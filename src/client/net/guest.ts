@@ -9,6 +9,7 @@ export interface GuestHandlers {
   edits(edits: BlockEdit[]): void;
   snapshot(players: PlayerState[], mobs: MobState[], time: number, day: number): void;
   hurt(dmg: number, fx: number, fz: number): void;
+  tamebar(p: number): void;
   morning(day: number): void;
   chat(from: number, text: string): void;
   dropAdd(drops: DropState[]): void;
@@ -38,6 +39,7 @@ export class GuestClient {
       case 'edits': this.h.edits(m.edits); break;
       case 'snapshot': this.h.snapshot(m.players, m.mobs, m.time, m.day); break;
       case 'hurt': this.h.hurt(m.dmg, m.fx, m.fz); break;
+      case 'tamebar': this.h.tamebar(m.p); break;
       case 'morning': this.h.morning(m.day); break;
       case 'chat': this.h.chat(m.from, m.text); break;
       case 'dropAdd': this.h.dropAdd(m.drops); break;

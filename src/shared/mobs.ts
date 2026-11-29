@@ -144,6 +144,12 @@ export const TAME: Partial<Record<MobKind, { items: string[]; chance: number }>>
   horse: { items: ['wheat', 'apple'], chance: 1 / 3 }, donkey: { items: ['wheat', 'apple'], chance: 1 / 3 },
   mule: { items: ['wheat', 'apple'], chance: 1 / 3 }, llama: { items: ['wheat'], chance: 1 / 3 },
 };
+/** szelídítés-varázslás ideje (mp): kézzel, illetve a kedvelt tárggyal (gyorsabb) */
+export const TAME_CAST = 6, TAME_CAST_QUICK = 3;
+/** a varázslás megszakad, ha a varázsló ennél messzebb mozdul a kezdőponttól, vagy a mobtól ennél távolabb kerül */
+const CAST_MOVE = 1.6, CAST_RANGE = 8;
+/** a gazdát védő szelídített fajok */
+const GUARD_KINDS = new Set<MobKind>(['wolf', 'cat', 'parrot']);
 /** a gazdától ennél messzebb a szelídített mob odateleportál */
 const TAME_TELEPORT = 20;
 /** a szelídített mob ennél közelebb áll meg a gazdánál; ennél messzebbről rohan */
@@ -211,9 +217,18 @@ export class Mob {
   tamed = false;
   /** a szelídített mob ül (nem követ) */
   sitting = false;
-  /** a szelídített farkas épp ezt a szörnyet támadja (a gazdát védi) */
+  /** a szelídített mob épp ezt a szörnyet támadja (a gazdát védi) */
   guard: Mob | null = null;
   guardScan = 0;
+  /** a gazda játékos-azonosítója (−1: nincs) */
+  owner = -1;
+  /** szelídítés-varázslás: eltelt / teljes idő (mp; teljes 0 = nincs varázslás), ki varázsol, honnan, és a mob életereje az elején */
+  tameT = 0;
+  tameTotal = 0;
+  tameBy = -1;
+  castX = 0;
+  castZ = 0;
+  castHp = 0;
   /** a csontváz célzása: 0: nem céloz, különben eltelt másodperc a lövésig */
   aim = 0;
   /** melyik megjelenés (skin) a def.variants közül */
@@ -349,6 +364,8 @@ function physics(world: World, m: Mob, dt: number): void {
 export interface SavedMob { k: string; x: number; y: number; z: number; yaw: number; hp: number; v: number; p?: 1; t?: 1; s?: 1 }
 
 export interface MobPlayer {
+  /** a játékos azonosítója (a gazda felismeréséhez; a host 0) */
+  id?: number;
   /** a lábpozíció */
   x: number; y: number; z: number;
   /** támadható-e (túlélő módban igen) */
@@ -400,16 +417,18 @@ function aiStep(world: World, m: Mob, dt: number, ctx: MobCtx, arrows: Arrow[]):
 
   // a legközelebbi támadható játékos a célpont
   const near = nearestTarget(ctx.players, m.x, m.z);
-  const pl = near?.p ?? null;
-  const dist = near?.dist ?? Infinity;
+  // a szelídített mob a gazdáját követi (ha épp nincs a közelben / a világban, a legközelebbi játékost)
+  const ownerP = m.tamed ? ctx.players.find((q) => q.id === m.owner) : undefined;
+  const pl = ownerP ?? near?.p ?? null;
+  const dist = ownerP ? Math.hypot(ownerP.x - m.x, ownerP.z - m.z) : (near?.dist ?? Infinity);
   const dy = pl ? pl.y - m.y : 0;
 
   if (isFloater(def)) { floatStep(world, m, dt, pl, dist, ctx.lure ?? null); return; }
   if (def.amph && m.inWater) { turtleSwim(world, m, dt); return; }
 
   const aggressive = !m.tamed && (m.angry || (def.hostile && !(isSpider(m.kind) && ctx.day)));
-  if (m.tamed && m.kind === 'wolf' && m.guard && !m.guard.dead && !m.sitting) {
-    // a szelídített farkas megtámadja a gazdát fenyegető szörnyet (megáll, ha az már elesett)
+  if (m.tamed && GUARD_KINDS.has(m.kind) && m.guard && !m.guard.dead && !m.sitting) {
+    // a szelídített farkas / macska / papagáj megtámadja a gazdát fenyegető szörnyet (megáll, ha az már elesett)
     const g = m.guard, gd = Math.hypot(g.x - m.x, g.z - m.z);
     lookAt(m, g.x, g.z);
     speed = gd > 1.2 ? def.speed * 1.3 : 0;
@@ -891,47 +910,95 @@ export class MobManager {
       }
 
       if (m.alert) { m.alert = false; this.alertPack(m, ctx); }
-      if (m.tamed && m.kind === 'wolf') this.scanGuard(m, dt, ctx);
-      aiStep(this.world, m, dt, ctx, this.arrows);
+      if (m.tamed && GUARD_KINDS.has(m.kind)) this.scanGuard(m, dt, ctx);
+      // szelídítés-varázslás közben a mob megáll és a varázslóra néz
+      if (!(m.tameTotal > 0 && this.tameStep(m, dt, ctx))) aiStep(this.world, m, dt, ctx, this.arrows);
       if (m.dead) { this.mobs.splice(i, 1); continue; } // felrobbant
       physics(this.world, m, dt);
       if (m.hp <= 0 && !m.dead) { m.deadT = 0; ctx.onDie(m); }
     }
   }
 
+  /** A játékos aktív (a világban lévő) kísérője */
+  petOf(owner: number): Mob | null {
+    return this.mobs.find((m) => m.tamed && m.owner === owner && !m.dead) ?? null;
+  }
+
   /**
-   * A játékos rákattint a mobra a kezében tartott tárggyal (`itemKey`: EXTRA_ID kulcs, 'apple' vagy null).
-   * Szelídítetlen, elfogadott tárgy: esélyre szelídül ('tamed' / 'failed'); szelídített: elfogadott tárgy gyógyít ('fed'),
-   * különben leültet / feláltat ('sit' / 'stand'); egyébként 'none'.
+   * Szelídítés-varázslás indítása (vadászkísérő-szerűen): a mob megáll, a varázsló nem mozdulhat és nem sérülhet,
+   * a mobot sem szabad bántani. `quick`: a kedvelt tárggyal fele ideig tart. A siker a `tameStep`-ben dől el.
    */
-  interact(m: Mob, itemKey: string | null, rand: () => number = Math.random): 'tamed' | 'failed' | 'fed' | 'sit' | 'stand' | 'none' {
-    if (m.dead) return 'none';
-    const t = TAME[m.kind];
-    const likes = !!(t && itemKey && t.items.includes(itemKey));
-    if (!m.tamed) {
-      if (!likes || !t) return 'none';
-      if (rand() >= t.chance) return 'failed';
-      m.tamed = true; m.persistent = true; m.angry = false; m.sitting = false; m.panicT = 0;
-      return 'tamed';
+  beginTame(m: Mob, owner: number, px: number, pz: number, quick: boolean): 'started' | 'busy' | 'hasPet' | 'no' {
+    if (m.dead || m.tamed || !TAME[m.kind]) return 'no';
+    if (m.tameTotal > 0) return 'busy';
+    if (this.petOf(owner) || this.mobs.some((o) => o.tameTotal > 0 && o.tameBy === owner)) return 'hasPet';
+    if (Math.hypot(px - m.x, pz - m.z) > CAST_RANGE) return 'no';
+    m.tameTotal = quick ? TAME_CAST_QUICK : TAME_CAST; m.tameT = 0; m.tameBy = owner;
+    m.castX = px; m.castZ = pz; m.castHp = m.hp; m.angry = false;
+    return 'started';
+  }
+
+  /** A játékos szelídítés-varázslásának állása 0..1 (−1: nem varázsol) */
+  tameProgress(owner: number): number {
+    const m = this.mobs.find((o) => o.tameTotal > 0 && o.tameBy === owner);
+    return m ? Math.min(1, m.tameT / m.tameTotal) : -1;
+  }
+
+  private cancelTame(m: Mob): void { m.tameTotal = 0; m.tameT = 0; m.tameBy = -1; }
+
+  /** A varázslás egy lépése: igaz, ha a mob még varázslás alatt áll (akkor nem fut az AI) */
+  private tameStep(m: Mob, dt: number, ctx: MobCtx): boolean {
+    const p = ctx.players.find((q) => q.id === m.tameBy);
+    const ok = !m.dead && p && m.hp >= m.castHp && m.hurtT <= 0
+      && Math.hypot(p.x - m.castX, p.z - m.castZ) < CAST_MOVE && Math.hypot(p.x - m.x, p.z - m.z) < CAST_RANGE;
+    if (!ok || !p) { this.cancelTame(m); return false; }
+    m.tameT += dt;
+    m.wx = 0; m.wz = 0;
+    m.yaw = Math.atan2(-(p.x - m.x), -(p.z - m.z));
+    if (m.tameT >= m.tameTotal) {
+      m.tamed = true; m.persistent = true; m.angry = false; m.sitting = false; m.panicT = 0; m.owner = m.tameBy;
+      this.cancelTame(m);
+      return false;
     }
-    if (likes && m.hp < m.def.hp) { m.hp = Math.min(m.def.hp, m.hp + 4); return 'fed'; }
+    return true;
+  }
+
+  /** A gazda megtámad egy mobot: a kísérői ráállnak (a farkas, macska, papagáj harcol) */
+  petAssist(owner: number, target: Mob): void {
+    if (target.dead || target.tamed) return;
+    for (const o of this.mobs) {
+      if (!o.tamed || o.owner !== owner || o.sitting || !GUARD_KINDS.has(o.kind)) continue;
+      if (Math.hypot(o.x - target.x, o.z - target.z) < 24) o.guard = target;
+    }
+  }
+
+  /**
+   * A gazda rákattint a szelídített kísérőjére a kezében tartott tárggyal (`itemKey`: EXTRA_ID kulcs, 'apple' vagy null):
+   * az elfogadott tárgy gyógyít ('fed'), különben leültet / feláltat ('sit' / 'stand'); másnak a kísérője nem engedelmeskedik.
+   */
+  interact(m: Mob, itemKey: string | null, owner: number): 'fed' | 'sit' | 'stand' | 'none' {
+    if (m.dead || !m.tamed || m.owner !== owner) return 'none';
+    const t = TAME[m.kind];
     if (!t) return 'none';
+    if (itemKey && t.items.includes(itemKey) && m.hp < m.def.hp) { m.hp = Math.min(m.def.hp, m.hp + 4); return 'fed'; }
     m.sitting = !m.sitting;
     return m.sitting ? 'sit' : 'stand';
   }
 
-  /** A szelídített farkas félmásodpercenként keres szörnyet a gazda (a legközelebbi játékos) körül */
+  /** A szelídített harcos kísérő félmásodpercenként keres szörnyet a gazdája körül (ha nincs gazda a világban, a legközelebbi játékos körül) */
   private scanGuard(m: Mob, dt: number, ctx: MobCtx): void {
     if (m.guard && (m.guard.dead || !this.mobs.includes(m.guard))) m.guard = null;
     m.guardScan -= dt;
     if (m.guardScan > 0) return;
     m.guardScan = 0.5;
+    if (m.guard) return; // a gazda által kijelölt célpontot nem cseréli le
+    const own = ctx.players.find((p) => p.id === m.owner);
     let best: Mob | null = null, bd = 14;
     for (const o of this.mobs) {
       if (!o.def.hostile || o.dead || o.tamed) continue;
       const d = Math.hypot(o.x - m.x, o.z - m.z);
       if (d >= bd) continue;
-      if (ctx.players.length && !ctx.players.some((p) => Math.hypot(o.x - p.x, o.z - p.z) < 10)) continue;
+      if (own ? Math.hypot(o.x - own.x, o.z - own.z) >= 10 : ctx.players.length && !ctx.players.some((p) => Math.hypot(o.x - p.x, o.z - p.z) < 10)) continue;
       best = o; bd = d;
     }
     m.guard = best;
@@ -984,7 +1051,7 @@ export class MobManager {
     for (const e of list ?? []) {
       if (!(e.k in MOB_DEFS)) continue;
       const m = this.spawn(e.k as MobKind, e.x, e.y, e.z);
-      m.yaw = e.yaw; m.hp = Math.min(e.hp, m.def.hp); m.variant = e.v; m.persistent = !!e.p; m.tamed = !!e.t; m.sitting = !!e.s;
+      m.yaw = e.yaw; m.hp = Math.min(e.hp, m.def.hp); m.variant = e.v; m.persistent = !!e.p; m.tamed = !!e.t; m.sitting = !!e.s; if (e.t) m.owner = 0; // a mentett kísérők a hosté (a vendégek azonosítója ülésenként változik)
     }
   }
 
