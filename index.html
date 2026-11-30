@@ -46,6 +46,7 @@
     </div>
     <button id="btn-menu" class="touch-only" type="button">Menu</button>
     <button id="btn-inv" class="touch-only" type="button">Items</button>
+    <button id="btn-pets" class="touch-only" type="button">Pets</button>
     <div id="joy" class="touch-only"><div id="joy-knob"></div></div>
     <div id="touch-actions" class="touch-only">
       <button id="btn-jump" type="button" aria-label="Jump">&#9650;</button>
@@ -64,6 +65,17 @@
     <h2>You died</h2>
     <p id="death-reason" class="hint"></p>
     <button id="btn-respawn" class="btn" type="button">Respawn</button>
+  </section>
+
+  <section id="pets" hidden aria-label="Companions">
+    <div class="bag-panel pets-panel">
+      <header>
+        <h2>Companions</h2>
+        <button id="pets-close" class="btn" type="button">Close</button>
+      </header>
+      <div id="pets-list"></div>
+      <p class="hint">Tame a wild animal by right-clicking it and standing still. One companion follows you; the rest wait in the stable.</p>
+    </div>
   </section>
 
   <section id="bag" hidden aria-label="Inventory">
