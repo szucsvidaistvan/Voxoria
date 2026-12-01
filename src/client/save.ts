@@ -38,11 +38,11 @@ export interface SaveData {
   /** a tároló: [id, darab, id, darab, ...] 36 helyre */
   inv?: number[];
   /** a tartós mobok (szelídített, elnevezett), a régi mentésekben nincs */
-  mobs?: { k: string; x: number; y: number; z: number; yaw: number; hp: number; v: number; p?: 1 }[];
+  mobs?: { k: string; x: number; y: number; z: number; yaw: number; hp: number; v: number; p?: 1; t?: 1; s?: 1; l?: number; xp?: number }[];
   /** a már benépesített chunkok ("cx,cz"), hogy újratöltéskor ne szülessenek újra az állatok */
   pop?: string[];
   /** az istállóban tárolt kísérők */
-  stable?: { k: string; x: number; y: number; z: number; yaw: number; hp: number; v: number; p?: 1; t?: 1; s?: 1 }[];
+  stable?: { k: string; x: number; y: number; z: number; yaw: number; hp: number; v: number; p?: 1; t?: 1; s?: 1; l?: number; xp?: number }[];
 }
 
 export interface Settings {

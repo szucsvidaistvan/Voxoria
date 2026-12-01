@@ -27,7 +27,7 @@ import { createMobView, createPlayerView } from './mobview';
 import { EAT_TIME, createHandItem } from './handitem';
 import { createInventoryPreview } from './invpreview';
 import { createCollapse } from './collapse';
-import { MOB_DEFS, Mob, MobManager, STABLE_SLOTS, TAME, mobDrops, type MobCtx, type MobKind } from '../shared/mobs';
+import { MOB_DEFS, Mob, MobManager, PET_MAX_LVL, STABLE_SLOTS, petXpNeed, TAME, mobDrops, type MobCtx, type MobKind } from '../shared/mobs';
 import { GameServer, HOST_ID } from '../shared/gameserver';
 import type { ClientMsg, MobState, PlayerState } from '../shared/protocol';
 import { createRemotePlayers } from './remoteplayers';
@@ -1030,7 +1030,7 @@ async function main(): Promise<void> {
   // ---------- kísérők (istálló) ----------
   const petsEl = $('pets'), petsList = $('pets-list');
   let releaseArm = -1;
-  const petName = (k: string, hp: number) => `${MOB_DEFS[k as MobKind]?.name ?? k} (${Math.ceil(hp)} HP)`;
+  const petName = (k: string, hp: number, lvl = 1, xp = 0) => `${MOB_DEFS[k as MobKind]?.name ?? k} Lv${lvl} (${Math.ceil(hp)} HP${lvl < PET_MAX_LVL ? `, ${Math.round(xp)}/${petXpNeed(lvl)} XP` : ', max'})`;
   const renderPets = () => {
     petsList.textContent = '';
     const row = (label: string, active: boolean, btns: [string, () => void][]) => {
@@ -1048,13 +1048,13 @@ async function main(): Promise<void> {
       petsList.appendChild(r);
     };
     const pet = mobs.petOf(HOST_ID);
-    if (pet) row(petName(pet.kind, pet.hp), true, [['Stow', () => {
+    if (pet) row(petName(pet.kind, pet.hp, pet.lvl, pet.xp), true, [['Stow', () => {
       const r = mobs.stow(HOST_ID);
       if (r === 'full') say('The stable is full'); releaseArm = -1; renderPets();
     }]]);
     else row('No active companion', false, []);
     mobs.stable.forEach((e, i) => {
-      row(petName(e.k, e.hp), false, [
+      row(petName(e.k, e.hp, e.l, e.xp), false, [
         ['Call', () => { const r = mobs.callPet(HOST_ID, i, player.pos.x, player.pos.y, player.pos.z); if (r === 'hasPet') say('Stow your companion first'); else if (r === 'ok') closeUI(); releaseArm = -1; renderPets(); }],
         [releaseArm === i ? 'Sure?' : 'Release', () => { if (releaseArm === i) { mobs.release(i); releaseArm = -1; } else releaseArm = i; renderPets(); }],
       ]);

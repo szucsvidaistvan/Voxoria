@@ -1,5 +1,5 @@
 /** Új állatok: változatok, drop, pillanatkép-jelzők. `npx tsx scripts/test-mobs.ts` */
-import { MOB_DEFS, Mob, MobManager, mobDrops, catOf, type MobKind } from '../src/shared/mobs';
+import { MOB_DEFS, Mob, MobManager, mobDrops, gainXp, PET_MAX_LVL, catOf, type MobKind } from '../src/shared/mobs';
 import { World } from '../src/shared/world';
 import { B } from '../src/shared/blocks';
 import { EXTRA_ID } from '../src/shared/items';
@@ -406,4 +406,70 @@ if (fails) { console.error(fails, 'hiba'); process.exit(1); }
   mm3.importPersistent([], [], [...mm.stable, { k: 'nincs_ilyen', x: 0, y: 0, z: 0, yaw: 0, hp: 1, v: 0 }]);
   ok(mm3.stable.length === mm.stable.length && mm3.stable.every((e) => e.k === 'cat'), 'az istálló mentésből visszatöltődik (ismeretlen fajt kihagy)');
   ok(mm3.callPet(0, 0, 2.5, top, 0.5) === 'ok' && mm3.petOf(0)?.kind === 'cat', 'betöltés után is előhívható');
+}
+
+// ---- kísérő-fejlődés ----
+{
+  const w = new World(1);
+  for (let cx = -3; cx <= 3; cx++) for (let cz = -3; cz <= 3; cz++) w.ensureChunk(cx, cz);
+  for (let x = -12; x <= 48; x++) for (let z = -12; z <= 12; z++) { w.setBlock(x, 200, z, B.STONE); for (let y = 201; y < 212; y++) w.setBlock(x, y, z, 0); }
+  const top = 201;
+  const mm = new MobManager(w);
+  const tame = (k: any, x: number) => { const m = mm.spawn(k, x, top, 0.5); m.tamed = true; m.persistent = true; m.owner = 0; return m; };
+  const wolf = tame('wolf', 1.5);
+  ok(wolf.lvl === 1 && wolf.maxHp === wolf.def.hp && mm.spawn('wolf', 9.5, top, 0.5).maxHp === wolf.def.hp, 'az 1. szintű kísérő és a vad mob életereje a fajé');
+  gainXp(wolf, 19);
+  ok(wolf.lvl === 1, 'a szinthez 20 XP kell');
+  wolf.hp = 3; gainXp(wolf, 1);
+  ok(wolf.lvl === 2 && wolf.maxHp > wolf.def.hp && wolf.hp === wolf.maxHp && wolf.xp === 0, 'szintlépéskor nő a max életerő, és teljesen meggyógyul');
+  gainXp(wolf, 100000);
+  ok(wolf.lvl === PET_MAX_LVL && wolf.xp === 0, 'a szint 10-nél megáll');
+  const wild = mm.spawn('wolf', 20.5, top, 0.5); gainXp(wild, 1000);
+  ok(wild.lvl === 1, 'vad mob nem szerez tapasztalatot');
+
+  // etetés: XP-t ad, percenként egyszer; gyógyít
+  const pig = tame('cat', 3.5); // macska hallal
+  pig.hp = 2;
+  ok(mm.interact(pig, 'cod', 0) === 'fed' && pig.hp === 2 + 3 + 1 && pig.xp === 5 && pig.feedT > 50, 'etetés: gyógyít és 5 XP-t ad');
+  pig.hp = pig.maxHp;
+  ok(mm.interact(pig, 'cod', 0) === 'sit', 'a hűtés alatt teli életerővel az etetés helyett ül');
+  pig.sitting = false; pig.hp = 1;
+  ok(mm.interact(pig, 'cod', 0) === 'fed' && pig.xp === 5, 'hűtés alatt is gyógyít, de nem ad újabb XP-t');
+
+  // képességek: szinttel nő a sebzés
+  const dmgOf = (kind: any, lvl: number, hits: number) => {
+    const m2 = new MobManager(w);
+    const pet = m2.spawn(kind, 0.5, top, 0.5); pet.tamed = true; pet.persistent = true; pet.owner = 0; pet.lvl = lvl;
+    const z = m2.spawn('zombie', 1.5, top, 0.5); z.hp = 999; pet.guard = z;
+    const log: number[] = [];
+    const orig = z.hurt.bind(z); (z as any).hurt = (d: number, x: number, zz: number) => { log.push(d); return orig(d, x, zz); };
+    const pl = { id: 0, x: 0.5, y: top, z: 3.5, target: true, hurt: () => {} };
+    for (let i = 0; i < 60 * 1.3 * hits + 30; i++) { z.x = 1.5; z.z = 0.5; m2.update(1 / 60, { players: [pl], day: false, onDie: () => {} }); }
+    return log;
+  };
+  const w1 = dmgOf('wolf', 1, 3), w5 = dmgOf('wolf', 5, 3);
+  ok(w1.length >= 3 && w5[0] > w1[0], `a szint növeli a sebzést (1. szint ${w1[0]}, 5. szint ${w5[0]})`);
+  ok(w5[2] >= w5[0] * 1.8, `a farkas 3. harapása dupla (${w5.slice(0, 3).join(', ')})`);
+  ok(w1[2] <= w1[0] * 1.1, 'a harapás-képesség csak a 3. szinttől él');
+  const c3 = dmgOf('cat', 3, 2);
+  ok(c3.length >= 2 && c3[0] >= c3[1] * 2, `a macska első ugrása 2,5× (${c3.slice(0, 2).join(', ')})`);
+
+  // XP gyilkosságból
+  const mk = new MobManager(w);
+  const kw = mk.spawn('wolf', 0.5, top, 0.5); kw.tamed = true; kw.persistent = true; kw.owner = 0;
+  const kz = mk.spawn('zombie', 1.4, top, 0.5); kz.hp = 1; kw.guard = kz;
+  const died: string[] = [];
+  const pl2 = { id: 0, x: 0.5, y: top, z: 3.5, target: true, hurt: () => {} };
+  for (let i = 0; i < 120; i++) mk.update(1 / 60, { players: [pl2], day: false, onDie: (m: any) => died.push(m.kind) });
+  ok(died.includes('zombie') && (kw.xp >= 10 || kw.lvl > 1), 'a kísérő a megölt szörnyért XP-t kap');
+
+  // mentés (aktív és istálló)
+  const lv = tame('wolf', 5.5); lv.lvl = 4; lv.xp = 33.4; lv.hp = 12;
+  const saved = JSON.parse(JSON.stringify(mm.exportPersistent()));
+  const m3 = new MobManager(w); m3.importPersistent(saved);
+  const back = m3.mobs.find((m) => m.kind === 'wolf' && m.lvl === 4);
+  ok(!!back && back.xp === 33 && back.hp === 12, 'a szint és az XP mentésből visszatöltődik');
+  mm.mobs = mm.mobs.filter((m) => m === lv);
+  ok(mm.stow(0) === 'ok' && mm.stable[0].l === 4, 'az istálló megőrzi a szintet');
+  ok(mm.callPet(0, 0, 2.5, top, 0.5) === 'ok' && mm.petOf(0)!.lvl === 4 && mm.petOf(0)!.hp === 12, 'előhívás után a szint megvan');
 }
