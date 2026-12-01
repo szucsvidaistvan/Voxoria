@@ -146,6 +146,14 @@ export const TAME: Partial<Record<MobKind, { items: string[]; chance: number }>>
 };
 /** szelídítés-varázslás ideje (mp): kézzel, illetve a kedvelt tárggyal (gyorsabb) */
 export const TAME_CAST = 6, TAME_CAST_QUICK = 3;
+/** kísérő-fejlődés: legmagasabb szint; szintenként +12% életerő és sebzés; a következő szinthez 20 × szint XP kell */
+export const PET_MAX_LVL = 10;
+const PET_SCALE = 0.12;
+export const petXpNeed = (lvl: number): number => 20 * lvl;
+/** a tárgyas etetés XP-t ad (ennyit, legfeljebb percenként egyszer) */
+const FEED_XP = 5, FEED_COOLDOWN = 60;
+/** a harci képességek ettől a szinttől élnek */
+export const PET_ABILITY_LVL = 3;
 /** az istállóban tárolható kísérők száma (az aktív kísérőn felül) */
 export const STABLE_SLOTS = 5;
 /** a varázslás megszakad, ha a varázsló ennél messzebb mozdul a kezdőponttól, vagy a mobtól ennél távolabb kerül */
@@ -219,9 +227,18 @@ export class Mob {
   tamed = false;
   /** a szelídített mob ül (nem követ) */
   sitting = false;
+  /** kísérő-szint és -tapasztalat */
+  lvl = 1;
+  xp = 0;
+  /** képességek számlálói: farkas harapás-sorozat, macska ugrás célpontja, etetés hűtése */
+  hits = 0;
+  pounced: Mob | null = null;
+  feedT = 0;
   /** a szelídített mob épp ezt a szörnyet támadja (a gazdát védi) */
   guard: Mob | null = null;
   guardScan = 0;
+  /** a legnagyobb életerő: a szelídített kísérőé a szinttel nő */
+  get maxHp(): number { return this.tamed ? Math.round(this.def.hp * (1 + PET_SCALE * (this.lvl - 1))) : this.def.hp; }
   /** a gazda játékos-azonosítója (−1: nincs) */
   owner = -1;
   /** szelídítés-varázslás: eltelt / teljes idő (mp; teljes 0 = nincs varázslás), ki varázsol, honnan, és a mob életereje az elején */
@@ -363,7 +380,7 @@ function physics(world: World, m: Mob, dt: number): void {
 
 /** Egy játékos a mobok szemszögéből (egyjátékosnál egy elem, co-opban mindenki). */
 /** Egy mentett tartós mob */
-export interface SavedMob { k: string; x: number; y: number; z: number; yaw: number; hp: number; v: number; p?: 1; t?: 1; s?: 1 }
+export interface SavedMob { k: string; x: number; y: number; z: number; yaw: number; hp: number; v: number; p?: 1; t?: 1; s?: 1; l?: number; xp?: number }
 
 export interface MobPlayer {
   /** a játékos azonosítója (a gazda felismeréséhez; a host 0) */
@@ -410,6 +427,18 @@ function clearShot(world: World, x0: number, y0: number, z0: number, x1: number,
   return true;
 }
 
+/** A kísérő tapasztalatot szerez; szintlépéskor teljesen meggyógyul. */
+export function gainXp(m: Mob, n: number): void {
+  if (!m.tamed || m.lvl >= PET_MAX_LVL) return;
+  m.xp += n;
+  while (m.lvl < PET_MAX_LVL && m.xp >= petXpNeed(m.lvl)) {
+    m.xp -= petXpNeed(m.lvl);
+    m.lvl++;
+    m.hp = m.maxHp;
+  }
+  if (m.lvl >= PET_MAX_LVL) m.xp = 0;
+}
+
 function aiStep(world: World, m: Mob, dt: number, ctx: MobCtx, arrows: Arrow[]): void {
   const priv = m;
   const def = m.def;
@@ -434,7 +463,17 @@ function aiStep(world: World, m: Mob, dt: number, ctx: MobCtx, arrows: Arrow[]):
     const g = m.guard, gd = Math.hypot(g.x - m.x, g.z - m.z);
     lookAt(m, g.x, g.z);
     speed = gd > 1.2 ? def.speed * 1.3 : 0;
-    if (gd < 1.5 && Math.abs(g.y - m.y) < 1.8 && priv.atkCd <= 0) { priv.atkCd = 1.2; if (g.hurt(def.dmg ?? 3, m.x, m.z)) ctx.onDie(g); }
+    if (gd < 1.5 && Math.abs(g.y - m.y) < 1.8 && priv.atkCd <= 0) {
+      priv.atkCd = 1.2;
+      let dmg = (def.dmg ?? 3) * (1 + PET_SCALE * (m.lvl - 1));
+      if (m.lvl >= PET_ABILITY_LVL) {
+        // fajonkénti képesség: farkas – minden 3. harapás dupla; macska – az első ugrás egy új célpontra 2,5×; papagáj – a célpont támadása késik
+        if (m.kind === 'wolf' && ++m.hits % 3 === 0) dmg *= 2;
+        else if (m.kind === 'cat' && m.pounced !== g) { m.pounced = g; dmg *= 2.5; }
+        else if (m.kind === 'parrot') g.atkCd = Math.max(g.atkCd, 1.5);
+      }
+      if (g.hurt(Math.max(1, Math.round(dmg)), m.x, m.z)) { ctx.onDie(g); gainXp(m, Math.max(4, g.def.hp / 2)); }
+    }
   } else if (m.tamed) {
     // szelídített: a legközelebbi játékost követi (ülve megáll); túl messziről odateleportál
     if (pl && !m.sitting && dist > TAME_TELEPORT && !priv.inWater) {
@@ -882,6 +921,7 @@ export class MobManager {
         m.lodT = 0;
       }
       m.hurtT = Math.max(0, m.hurtT - dt);
+      if (m.feedT > 0) m.feedT -= dt;
       m.lived += dt;
       if (m.kind === 'pufferfish' && !m.dead) this.pufferStep(m, dt, ctx);
 
@@ -984,7 +1024,11 @@ export class MobManager {
     if (m.dead || !m.tamed || m.owner !== owner) return 'none';
     const t = TAME[m.kind];
     if (!t) return 'none';
-    if (itemKey && t.items.includes(itemKey) && m.hp < m.def.hp) { m.hp = Math.min(m.def.hp, m.hp + 4); return 'fed'; }
+    if (itemKey && t.items.includes(itemKey) && (m.hp < m.maxHp || m.feedT <= 0)) {
+      m.hp = Math.min(m.maxHp, m.hp + 3 + m.lvl);
+      if (m.feedT <= 0) { m.feedT = FEED_COOLDOWN; gainXp(m, FEED_XP); }
+      return 'fed';
+    }
     m.sitting = !m.sitting;
     return m.sitting ? 'sit' : 'stand';
   }
@@ -1048,6 +1092,8 @@ export class MobManager {
     if (m.persistent) e.p = 1;
     if (m.tamed) e.t = 1;
     if (m.sitting) e.s = 1;
+    if (m.tamed && m.lvl > 1) e.l = m.lvl;
+    if (m.tamed && m.xp > 0) e.xp = Math.round(m.xp);
     return e;
   }
 
@@ -1069,7 +1115,8 @@ export class MobManager {
     const def = MOB_DEFS[e.k as MobKind];
     const free = !boxBlocked(this.world, x + 1.2, y, z, def.hw, def.h);
     const m = this.spawn(e.k as MobKind, free ? x + 1.2 : x, y, z);
-    m.hp = Math.min(e.hp, def.hp); m.variant = e.v; m.tamed = true; m.persistent = true; m.owner = owner; m.sitting = false;
+    m.lvl = Math.max(1, Math.min(PET_MAX_LVL, e.l ?? 1)); m.xp = e.xp ?? 0; m.tamed = true;
+    m.hp = Math.min(e.hp, m.maxHp); m.variant = e.v; m.persistent = true; m.owner = owner; m.sitting = false;
     this.stable.splice(idx, 1);
     return 'ok';
   }
@@ -1088,7 +1135,8 @@ export class MobManager {
     for (const e of list ?? []) {
       if (!(e.k in MOB_DEFS)) continue;
       const m = this.spawn(e.k as MobKind, e.x, e.y, e.z);
-      m.yaw = e.yaw; m.hp = Math.min(e.hp, m.def.hp); m.variant = e.v; m.persistent = !!e.p; m.tamed = !!e.t; m.sitting = !!e.s; if (e.t) m.owner = 0; // a mentett kísérők a hosté (a vendégek azonosítója ülésenként változik)
+      m.yaw = e.yaw; m.variant = e.v; m.persistent = !!e.p; m.tamed = !!e.t; m.sitting = !!e.s;
+      m.lvl = Math.max(1, Math.min(PET_MAX_LVL, e.l ?? 1)); m.xp = e.xp ?? 0; m.hp = Math.min(e.hp, m.maxHp); if (e.t) m.owner = 0; // a mentett kísérők a hosté (a vendégek azonosítója ülésenként változik)
     }
   }
 
